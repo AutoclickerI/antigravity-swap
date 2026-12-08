@@ -548,7 +548,8 @@ def cmd_upgrade(mgr, args):
         cmd = ["sh", "-c", "curl -fsSL https://raw.githubusercontent.com/hrmasss/antigravity-swap/main/install.sh "
                "| ASWAP_INSTALL_DIR=" + str(Path(sys.executable).parent) + " sh"]
     elif "/uv/tools/" in exe:
-        cmd = ["uv", "tool", "install", "--force", "--refresh", "antigravity-swap"]
+        # upgrade, not install: keeps the source aswap was installed from (a git fork stays a fork)
+        cmd = ["uv", "tool", "upgrade", "--reinstall", "antigravity-swap"]
     elif "/pipx/" in exe:
         cmd = ["pipx", "upgrade", "antigravity-swap"]
     else:
