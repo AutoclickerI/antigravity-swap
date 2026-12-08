@@ -75,16 +75,16 @@ def _ev(kind: str, **kw) -> dict:
 
 def decide(mgr: Manager, reg: Registry, active, policy: Policy, last_switch: float, now: float):
     """Pure decision step: returns (target or None, reason, outcome_if_no_switch)."""
-    if active.is_limited(now):
+    if active.is_limited(now, policy.pool):
         used = 100.0
     else:
         used = binding_used(mgr.cached(active).get("reading"), policy.pool)
     if used is None:
         return None, "active account usage unknown; holding", Outcome.NOTHING, used
-    exhausted = used >= EXHAUSTED or active.is_limited(now)
+    exhausted = used >= EXHAUSTED or active.is_limited(now, policy.pool)
     candidates = []
     for a in reg.ordered():
-        if a.slot == active.slot or not a.rotatable(now):
+        if a.slot == active.slot or not a.rotatable(now, policy.pool):
             continue
         u = binding_used(mgr.cached(a).get("reading"), policy.pool)
         if u is None or u >= policy.threshold:
@@ -145,7 +145,7 @@ def tick(mgr: Manager, policy: Policy) -> Tick:
             kind = "all-exhausted" if outcome == Outcome.BLOCKED else "no-switch"
             t = Tick(outcome, events + [_ev(kind, reason=reason)])
             if outcome == Outcome.BLOCKED:
-                resets = [x for x in (a.limited_until for a in reg.accounts) if x > now]
+                resets = [x for x in (a.pool_limited_until(policy.pool) for a in reg.accounts) if x > now]
                 t.wake_at = min(resets) if resets else None
             return t
         if policy.dry_run:

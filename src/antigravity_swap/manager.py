@@ -310,7 +310,7 @@ class Manager:
         exclude = set(exclude or ())
         now = time.time()
         order = reg.ordered()
-        pool_ = [a for a in order if a.rotatable(now) and a.slot not in exclude]
+        pool_ = [a for a in order if a.rotatable(now, pool) and a.slot not in exclude]
         if current is not None:
             pool_ = [a for a in pool_ if a.slot != current.slot]
         if not pool_:

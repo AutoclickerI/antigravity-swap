@@ -29,6 +29,7 @@ class Account:
     added_at: float = 0.0
     limited_until: float = 0.0
     limited_reason: str | None = None
+    limited_pools: dict[str, float] = field(default_factory=dict)
     quarantined: bool = False
     quarantine_reason: str | None = None
 
@@ -36,12 +37,22 @@ class Account:
     def label(self) -> str:
         return self.email or f"account-{self.slot}"
 
-    def is_limited(self, now: float | None = None) -> bool:
-        return self.limited_until > (now or time.time())
+    def pool_limited_until(self, pool: str | None = None) -> float:
+        if pool in ("3p", "gemini"):
+            return max(self.limited_until, float((self.limited_pools or {}).get(pool, 0.0)))
+        return self.limited_until
 
-    def rotatable(self, now: float | None = None) -> bool:
+    def is_limited(self, now: float | None = None, pool: str | None = None) -> bool:
+        t = now or time.time()
+        return self.pool_limited_until(pool) > t
+
+    def active_pool_limits(self, now: float | None = None) -> dict[str, float]:
+        t = now or time.time()
+        return {k: float(v) for k, v in (self.limited_pools or {}).items() if k in ("3p", "gemini") and float(v) > t}
+
+    def rotatable(self, now: float | None = None, pool: str | None = None) -> bool:
         """Eligible for anything aswap picks on its own."""
-        return not self.disabled and not self.quarantined and not self.is_limited(now)
+        return not self.disabled and not self.quarantined and not self.is_limited(now, pool)
 
     def identity(self) -> Identity:
         return Identity(self.email, self.sub)

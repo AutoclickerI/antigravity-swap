@@ -72,6 +72,8 @@ def _flags(a, now) -> str:
         bits.append(f"quarantined: {a.quarantine_reason}")
     if a.is_limited(now):
         bits.append(f"limited until {fmt_when(a.limited_until, now)}")
+    for pname, until in sorted(a.active_pool_limits(now).items()):
+        bits.append(f"{pname} limited until {fmt_when(until, now)}")
     return ", ".join(bits)
 
 
@@ -101,6 +103,9 @@ def account_row(mgr: Manager, a, active, now) -> dict:
     if a.is_limited(now):
         row["limitedUntil"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(a.limited_until))
         row["limitedReason"] = a.limited_reason
+    plims = a.active_pool_limits(now)
+    if plims:
+        row["limitedPools"] = {k: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(v)) for k, v in sorted(plims.items())}
     if a.quarantined:
         row["quarantined"] = True
         row["quarantineReason"] = a.quarantine_reason
@@ -348,6 +353,7 @@ def cmd_limit(mgr, args):
     if args.clear:
         def fn(a):
             a.limited_until, a.limited_reason = 0.0, None
+            a.limited_pools = {}
             a.quarantined, a.quarantine_reason = False, None
         return _set_flag(args, fn, "Account {n} ({label}) is no longer held out.")
     secs = parse_duration(args.duration)

@@ -230,8 +230,9 @@ def run_exec(mgr: Manager, agy_args: list[str], target: str | None = None, strat
         if kind == "quota":
             secs = agy.parse_reset(blob)
             until = time.time() + (secs or fallback)
-            _flag(acct.slot, limited=(until, "quota: Individual quota reached" if secs else "quota error"))
-            say(f"account {acct.slot} ({acct.label}) hit its quota; held out until "
+            hit_pool = "3p" if "third-party" in blob.lower() else p["pool"]
+            _flag(acct.slot, limited=(until, "quota: Individual quota reached" if secs else "quota error"), pool=hit_pool)
+            say(f"account {acct.slot} ({acct.label}) hit its {hit_pool} quota; held out ({hit_pool}) until "
                 f"{time.strftime('%H:%M', time.localtime(until))}")
         else:
             reason = "login rejected" if kind == "signin" else "account needs verification"
@@ -241,7 +242,7 @@ def run_exec(mgr: Manager, agy_args: list[str], target: str | None = None, strat
         nxt = _next(mgr, strategy, p["pool"], tried, acct.slot)
         if nxt is None:
             _emit(p["mode"], result, stdout, out)
-            return _exhausted(say)
+            return _exhausted(say, p["pool"])
         if hops >= max_hops:
             say(f"stopped after {hops} account change(s) (failover.max_hops)")
             _emit(p["mode"], result, stdout, out)
@@ -259,13 +260,18 @@ def _capture_dir(mgr: Manager, slot: int, gdir: Path) -> None:
         capture(slot, cred)
 
 
-def _flag(slot: int, limited: tuple[float, str] | None = None, quarantine: str | None = None) -> None:
+def _flag(slot: int, limited: tuple[float, str] | None = None, quarantine: str | None = None,
+          pool: str | None = None) -> None:
     def fn(reg: Registry):
         a = reg.get(slot)
         if a is None:
             return
         if limited:
-            a.limited_until, a.limited_reason = limited
+            if pool in ("3p", "gemini"):
+                a.limited_pools = dict(a.limited_pools or {})
+                a.limited_pools[pool] = limited[0]
+            else:
+                a.limited_until, a.limited_reason = limited
         if quarantine:
             a.quarantined, a.quarantine_reason = True, quarantine
     with_registry(fn)
@@ -281,7 +287,7 @@ def _next(mgr: Manager, strategy: str, pool: str, tried: set[int], after: int):
         if strategy != "rotate":
             active = mgr.active(reg)
             for a in reg.ordered():
-                if a.slot not in tried and a.rotatable():
+                if a.slot not in tried and a.rotatable(pool=pool):
                     try:
                         mgr.refresh_usage(reg, a, active=active)
                     except Exception:
@@ -290,10 +296,10 @@ def _next(mgr: Manager, strategy: str, pool: str, tried: set[int], after: int):
     return with_registry(fn)
 
 
-def _exhausted(say) -> int:
+def _exhausted(say, pool: str | None = None) -> int:
     reg = Registry.load()
     now = time.time()
-    limited = [a.limited_until for a in reg.accounts if a.limited_until > now]
+    limited = [u for u in (a.pool_limited_until(pool) for a in reg.accounts) if u > now]
     when = f"; the first one frees up at {time.strftime('%H:%M', time.localtime(min(limited)))}" if limited else ""
     say("every account is limited, disabled or quarantined" + when)
     return EXHAUSTED_EXIT

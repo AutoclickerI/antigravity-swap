@@ -39,13 +39,13 @@ def test_failover_continues_conversation_on_next_account(env):
     assert out == "done by b@x.io after 2 turn(s)\n"  # the turn from a@ came along
     reg = Registry.load()
     a = reg.get(1)
-    assert a.is_limited()
-    assert abs(a.limited_until - (time.time() + 3723)) < 30  # "Resets in 1h2m3s"
+    assert a.is_limited(pool="gemini") and not a.is_limited(pool="3p")
+    assert abs(a.limited_pools["gemini"] - (time.time() + 3723)) < 30  # "Resets in 1h2m3s"
     runs = [c for c in env.calls() if c["args"] and c["args"][0] != "models"]
     assert runs[0]["email"] == "a@x.io" and "build it" in runs[0]["args"]
     assert runs[1]["email"] == "b@x.io" and "--conversation" in runs[1]["args"]
     assert "build it" not in runs[1]["args"]
-    assert "hit its quota" in err
+    assert "hit its gemini quota" in err
 
 
 def test_failover_skips_dead_login(env):
@@ -64,7 +64,7 @@ def test_failover_all_exhausted(env):
     assert rc == EXHAUSTED_EXIT
     assert "every account is limited" in err
     reg = Registry.load()
-    assert all(a.is_limited() for a in reg.accounts)
+    assert all(a.is_limited(pool="gemini") for a in reg.accounts)
 
 
 def test_json_mode_prints_agy_json(env):

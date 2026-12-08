@@ -208,7 +208,8 @@ def run_interactive(mgr: Manager, agy_args: list[str], target: str | None = None
                 watch.hit.clear()
                 secs = agy.parse_reset(watch.quota_line or "")
                 until = time.time() + (secs or fallback)
-                _flag(acct.slot, limited=(until, "quota: Individual quota reached" if secs else "quota error"))
+                hit_pool = "3p" if "third-party" in (watch.quota_line or "").lower() else pool
+                _flag(acct.slot, limited=(until, "quota: Individual quota reached" if secs else "quota error"), pool=hit_pool)
                 nxt = _next(mgr, strategy, pool, tried, acct.slot)
                 if nxt is None or hops + 1 > max_hops:
                     say(f"account {acct.slot} hit its quota and no other account is free; staying on it")
@@ -232,8 +233,9 @@ def run_interactive(mgr: Manager, agy_args: list[str], target: str | None = None
             return rc
         restore_terminal()
         held = Registry.load().get(acct.slot)
-        until_txt = time.strftime("%H:%M", time.localtime(held.limited_until)) if held else "?"
-        say(f"account {acct.slot} ({acct.label}) hit its quota; held out until {until_txt}")
+        held_until = held.pool_limited_until(pool) if held else 0.0
+        until_txt = time.strftime("%H:%M", time.localtime(held_until)) if held_until else "?"
+        say(f"account {acct.slot} ({acct.label}) hit its {pool} quota; held out ({pool}) until {until_txt}")
         say(f"continuing {'conversation ' + conv if conv else 'in a new session'} on account "
             f"{nxt.slot} ({nxt.label})")
         hops += 1

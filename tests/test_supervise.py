@@ -42,8 +42,8 @@ def test_session_moves_to_next_account_and_continues(env, capfd):
     assert "session by b@x.io" in out and "turns=2" in out  # same conversation, one turn from each account
     assert "prompt='Please continue where you left off.'" in out
     a = Registry.load().get(1)
-    assert a.is_limited() and abs(a.limited_until - (time.time() + 1800)) < 60
-    assert "held out until" in err and "continuing conversation" in err
+    assert a.is_limited(pool="gemini") and abs(a.limited_pools["gemini"] - (time.time() + 1800)) < 60
+    assert "held out (gemini) until" in err and "continuing conversation" in err
 
 
 def test_stays_put_when_no_account_is_free(env, monkeypatch, capfd):
