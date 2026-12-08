@@ -102,6 +102,20 @@ def parse_reset(text: str) -> float | None:
 # --- session directories ---------------------------------------------------------------
 
 
+def _copy_overwrite(src: str, dst: str) -> str:
+    """``shutil.copy2`` that tolerates an existing read-only destination file."""
+    if os.path.lexists(dst):
+        if os.path.islink(dst):
+            os.unlink(dst)
+        elif not os.path.isdir(dst):
+            try:
+                os.chmod(dst, 0o600)
+            except OSError:
+                pass
+            os.unlink(dst)
+    return shutil.copy2(src, dst)
+
+
 def prepare_session(slot: int, share_history: bool = False, default_gdir: Path | None = None) -> Path:
     """Make ``sessions/<slot>`` a ready agy directory for that account and return it."""
     default_gdir = default_gdir or paths.gemini_dir()
@@ -123,7 +137,13 @@ def prepare_session(slot: int, share_history: bool = False, default_gdir: Path |
     if (dcli / "settings.json").is_file():
         shutil.copy2(dcli / "settings.json", scli / "settings.json")
     if (default_gdir / "config").is_dir():
-        shutil.copytree(default_gdir / "config", sdir / "config", dirs_exist_ok=True)
+        shutil.copytree(
+            default_gdir / "config",
+            sdir / "config",
+            ignore=shutil.ignore_patterns(".git"),
+            copy_function=_copy_overwrite,
+            dirs_exist_ok=True,
+        )
     _link(dcli / "skills", scli / "skills")
     _carry_onboarding(dcli, scli)
     for name in SHARED_HISTORY:
@@ -198,7 +218,12 @@ def copy_conversation(conv_id: str, src_gdir: Path, dst_gdir: Path) -> bool:
     (dcli / "conversations").mkdir(parents=True, exist_ok=True)
     shutil.copy2(db, dcli / "conversations" / db.name)
     if (scli / "brain" / conv_id).is_dir():
-        shutil.copytree(scli / "brain" / conv_id, dcli / "brain" / conv_id, dirs_exist_ok=True)
+        shutil.copytree(
+            scli / "brain" / conv_id,
+            dcli / "brain" / conv_id,
+            copy_function=_copy_overwrite,
+            dirs_exist_ok=True,
+        )
     ann = scli / "annotations" / f"{conv_id}.pbtxt"
     if ann.is_file():
         (dcli / "annotations").mkdir(parents=True, exist_ok=True)
