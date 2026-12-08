@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -116,11 +117,12 @@ def _copy_overwrite(src: str, dst: str) -> str:
     return shutil.copy2(src, dst)
 
 
-def prepare_session(acct: Account, share_history: bool = False, default_gdir: Path | None = None) -> Path:
+def prepare_session(acct: Account, default_gdir: Path | None = None) -> Path:
     """Make ``sessions/<slot>`` a ready agy directory for that account and return it.
 
-    The directory never keeps another account's login: with no login of its own, the
-    account's session starts signed out instead."""
+    The directory holds only that account's login (with no login of its own, the session
+    starts signed out). Conversations live in the default directory and are linked in, so
+    any account can resume any of them."""
     default_gdir = default_gdir or paths.gemini_dir()
     sdir = paths.session_dir(acct.slot)
     scli = paths.cli_dir(sdir)
@@ -151,10 +153,7 @@ def prepare_session(acct: Account, share_history: bool = False, default_gdir: Pa
     _link(dcli / "skills", scli / "skills")
     _carry_onboarding(dcli, scli)
     for name in SHARED_HISTORY:
-        if share_history:
-            _share(dcli / name, scli / name)
-        else:
-            _unshare(scli / name)
+        _share(dcli / name, scli / name)
     return sdir
 
 
@@ -190,57 +189,140 @@ def _link(src: Path, dst: Path) -> None:
 
 
 def _share(src: Path, dst: Path) -> None:
-    """Point ``dst`` at ``src``. Anything already in ``dst`` is moved over first, never lost."""
+    """Make ``dst`` a link to ``src``, merging what ``dst`` held into ``src`` first.
+
+    Files are hard-linked into ``src`` before the swap, so every path a running agy holds
+    keeps naming the same file (SQLite refuses to write a database whose path moved). A
+    second pass after the swap picks up anything written in between."""
     src.mkdir(parents=True, exist_ok=True)
     if dst.is_symlink():
-        if Path(os.readlink(dst)) == src:
+        if dst.resolve() == src.resolve():
             return
         dst.unlink()
-    elif dst.is_dir():
-        for item in dst.iterdir():
-            target = src / item.name
-            if not target.exists():
-                shutil.move(str(item), str(target))
-        shutil.rmtree(dst, ignore_errors=True)
-    dst.symlink_to(src, target_is_directory=True)
-
-
-def _unshare(dst: Path) -> None:
-    if dst.is_symlink():
-        dst.unlink()
-        dst.mkdir()
-
-
-def copy_conversation(conv_id: str, src_gdir: Path, dst_gdir: Path) -> bool:
-    """Carry one conversation to another agy directory so ``--conversation`` can resume it."""
-    scli, dcli = paths.cli_dir(src_gdir), paths.cli_dir(dst_gdir)
-    db = scli / "conversations" / f"{conv_id}.db"
-    if not db.is_file():
-        return False
-    if scli.resolve() == dcli.resolve() or (dcli / "conversations").resolve() == (scli / "conversations").resolve():
-        return True
-    (dcli / "conversations").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(db, dcli / "conversations" / db.name)
-    if (scli / "brain" / conv_id).is_dir():
-        shutil.copytree(
-            scli / "brain" / conv_id,
-            dcli / "brain" / conv_id,
-            copy_function=_copy_overwrite,
-            dirs_exist_ok=True,
-        )
-    ann = scli / "annotations" / f"{conv_id}.pbtxt"
-    if ann.is_file():
-        (dcli / "annotations").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ann, dcli / "annotations" / ann.name)
-    return True
-
-
-def newest_conversation(gdir: Path, since: float) -> str | None:
-    d = paths.cli_dir(gdir) / "conversations"
+    aside = None
+    if dst.is_dir():
+        _merge_into(dst, src)
+        aside = dst.with_name(f".{dst.name}.merging-{os.getpid()}-{time.time_ns()}")
+        try:
+            dst.rename(aside)
+        except OSError:  # another aswap process is sharing this directory right now
+            return
     try:
-        dbs = [p for p in d.glob("*.db") if p.stat().st_mtime >= since - 1]
+        dst.symlink_to(src, target_is_directory=True)
+    except FileExistsError:
+        pass
+    if aside is not None:
+        _merge_into(aside, src)
+        shutil.rmtree(aside, ignore_errors=True)
+
+
+SQLITE_SET = re.compile(r"^(?P<base>.+\.db)(?:-wal|-shm|-journal)?$")
+SQLITE_SIDES = ("", "-wal", "-shm", "-journal")
+
+
+def _merge_into(a: Path, b: Path) -> None:
+    """Link what ``a`` holds into ``b``. Where both hold an entry, the newer one is kept.
+
+    A conversation is a SQLite file with ``-wal``/``-shm`` beside it; the set goes as one,
+    since a database paired with another copy's write-ahead log is corrupt."""
+    groups: dict[str, list[Path]] = {}
+    for item in a.iterdir():
+        m = None if item.is_dir() else SQLITE_SET.match(item.name)
+        groups.setdefault(m["base"] if m else item.name, []).append(item)
+    for key, items in groups.items():
+        there = b / key
+        if items[0].is_dir() and not items[0].is_symlink():
+            if there.is_dir() and not there.is_symlink():
+                _merge_into(items[0], there)
+                continue
+            if _exists(there):
+                if _newest(items) <= _newest([there]):
+                    continue
+                _remove(there)
+            _clone(items[0], there)
+            continue
+        sides = SQLITE_SIDES if SQLITE_SET.match(key) else ("",)
+        theirs = [p for p in (b / (key + s) for s in sides) if _exists(p)]
+        if theirs and _newest(items) <= _newest(theirs):
+            continue  # theirs is newer, or the very same files (already linked)
+        for p in theirs:
+            _remove(p)
+        for i in items:
+            _clone(i, b / i.name)
+
+
+def _clone(src: Path, dst: Path) -> None:
+    """Hard-link ``src`` (a file, or a directory tree) at ``dst``; copy across filesystems."""
+    if src.is_dir() and not src.is_symlink():
+        dst.mkdir(parents=True, exist_ok=True)
+        for child in src.iterdir():
+            _clone(child, dst / child.name)
+        return
+    try:
+        os.link(src, dst, follow_symlinks=False)
+    except FileExistsError:
+        _remove(dst)
+        os.link(src, dst, follow_symlinks=False)
     except OSError:
-        return None
-    if not dbs:
-        return None
-    return max(dbs, key=lambda p: p.stat().st_mtime).stem
+        shutil.copy2(src, dst, follow_symlinks=False)
+
+
+def _exists(p: Path) -> bool:
+    return p.exists() or p.is_symlink()
+
+
+def _newest(entries: list[Path]) -> float:
+    t = 0.0
+    for p in entries:
+        try:
+            t = max(t, p.lstat().st_mtime)
+            if p.is_dir() and not p.is_symlink():
+                t = max([t] + [q.lstat().st_mtime for q in p.rglob("*")])
+        except OSError:
+            pass
+    return t
+
+
+def _remove(p: Path) -> None:
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p, ignore_errors=True)
+    else:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def has_conversation(gdir: Path, conv_id: str) -> bool:
+    """True if ``--conversation conv_id`` can resume in ``gdir``. Every directory shares one
+    conversation store, so a conversation never has to be carried between accounts."""
+    return (paths.cli_dir(gdir) / "conversations" / f"{conv_id}.db").is_file()
+
+
+def last_conversation(cwd: Path, gdirs: list[Path]) -> str | None:
+    """The conversation ``agy -c`` should continue in ``cwd``, looked up in every directory.
+
+    agy records the last conversation per working directory in each directory's own
+    ``cache/last_conversations.json``; of those, the one written to most recently wins."""
+    keys = list(dict.fromkeys([str(cwd), str(cwd.resolve())]))
+    best, best_t = None, -1.0
+    for g in gdirs:
+        try:
+            seen = json.loads((paths.cli_dir(g) / "cache" / "last_conversations.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(seen, dict):
+            continue
+        for k in keys:
+            cid = seen.get(k)
+            if not isinstance(cid, str):
+                continue
+            # the store is shared once a directory has been prepared; until then look everywhere
+            files = [paths.cli_dir(h) / "conversations" / f"{cid}.db{s}" for h in gdirs for s in SQLITE_SIDES]
+            files = [f for f in files if f.is_file()]
+            if not any(f.name == f"{cid}.db" for f in files):
+                continue
+            t = _newest(files)
+            if t > best_t:
+                best, best_t = cid, t
+    return best

@@ -133,7 +133,7 @@ def restore_terminal() -> None:
 
 
 def run_interactive(mgr: Manager, agy_args: list[str], target: str | None = None,
-                    strategy: str | None = None, share_history: bool = False,
+                    strategy: str | None = None,
                     err: TextIO = sys.stderr, grace: float = 1.5) -> int:
     if _flag_value(agy_args, ("--gemini_dir",))[0] >= 0:
         raise ExecError("do not pass --gemini_dir; aswap picks the directory for each account")
@@ -155,14 +155,21 @@ def run_interactive(mgr: Manager, agy_args: list[str], target: str | None = None
     def first(reg: Registry):
         active = mgr.active(reg)
         if target:
-            return reg.resolve(target), active
+            return reg.resolve(target)
         if active is not None and active.rotatable():
-            return active, active
-        return mgr.pick(reg, strategy, pool, current=active), active
+            return active
+        return mgr.pick(reg, strategy, pool, current=active)
 
-    acct, default_acct = with_registry(first)
+    acct = with_registry(first)
     if acct is None:
         return _exhausted(say)
+    if mgr.isolates and any(a in ("-c", "--continue") for a in agy_args):
+        # each account directory remembers its own last conversation per working directory
+        sessions = sorted(p for p in paths.sessions_dir().glob("*") if p.name.isdigit()) \
+            if paths.sessions_dir().is_dir() else []
+        last = agy.last_conversation(Path.cwd(), [mgr.gdir, *sessions])
+        if last:
+            agy_args = [a for a in agy_args if a not in ("-c", "--continue")] + ["--conversation", last]
     max_hops = int(mgr.settings.get("failover.max_hops")) or len(Registry.load().accounts)
     tried: set[int] = set()
     hops = 0
@@ -173,9 +180,9 @@ def run_interactive(mgr: Manager, agy_args: list[str], target: str | None = None
     while True:
         tried.add(acct.slot)
         if mgr.isolates:
-            on_default = default_acct is not None and acct.slot == default_acct.slot and not share_history
-            gdir = mgr.gdir if on_default else agy.prepare_session(
-                acct, share_history=share_history, default_gdir=mgr.gdir)
+            # never the default directory: every agy there writes its own renewed login into
+            # it, so sessions of different accounts sharing it overwrite each other's login
+            gdir = agy.prepare_session(acct, default_gdir=mgr.gdir)
         else:
             slot = acct.slot
             res = with_registry(lambda reg: mgr.switch(reg, reg.get(slot), verify=False))
@@ -183,7 +190,7 @@ def run_interactive(mgr: Manager, agy_args: list[str], target: str | None = None
                 say(f"default login is now account {acct.slot} ({acct.label})")
             gdir = mgr.gdir
         if conv and prev_dir is not None:
-            if agy.copy_conversation(conv, prev_dir, gdir):
+            if agy.has_conversation(gdir, conv):
                 run_args = resume_args(agy_args, conv, resume_prompt)
             else:
                 say(f"conversation {conv} was not found on disk; starting a fresh session")
@@ -192,7 +199,6 @@ def run_interactive(mgr: Manager, agy_args: list[str], target: str | None = None
         launch = run_args if user_log else run_args + [f"--log-file={logpath}"]
         watch = LogWatch(logpath, from_end=bool(user_log))
         watch.start()
-        started = time.time()
         nxt = None
         prev_int = signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C belongs to agy
         try:
@@ -223,7 +229,7 @@ def run_interactive(mgr: Manager, agy_args: list[str], target: str | None = None
             signal.signal(signal.SIGINT, prev_int)
             watch.done.set()
         _capture_dir(mgr, acct, gdir)
-        conv = watch.conv or agy.newest_conversation(gdir, started) or conv
+        conv = watch.conv or conv  # from the log only: the newest file may be another session's
         if not user_log:
             try:
                 logpath.unlink()

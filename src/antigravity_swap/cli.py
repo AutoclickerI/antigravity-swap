@@ -257,7 +257,7 @@ def cmd_run(mgr, args, passthrough):
     if mgr.settings.get("run.failover") and not args.no_failover and reg.accounts:
         try:
             return run_interactive(mgr, passthrough, target=str(target.slot) if target else None,
-                                   strategy=args.strategy, share_history=args.share_history)
+                                   strategy=args.strategy)
         except ExecError as e:
             raise CliError(str(e)) from None
     active = mgr.active(reg)
@@ -268,13 +268,9 @@ def cmd_run(mgr, args, passthrough):
             return _run_plain(mgr, passthrough)
         raise CliError(f"agy keeps one login for the whole machine on this platform ({mgr.backend.name}), "
                        f"so two accounts cannot run at once. Use: aswap switch {target.slot}")
-    if active and active.slot == target.slot and not args.share_history and not args.no_share:
-        if args.require_session:
-            raise CliError(f"account {target.slot} is the default login; refusing to run a second copy of it")
-        return _run_plain(mgr, passthrough)
     with locked():
         mgr._freshest(target)
-        sdir = agy.prepare_session(target, share_history=args.share_history, default_gdir=mgr.gdir)
+        sdir = agy.prepare_session(target, default_gdir=mgr.gdir)
     rc = _spawn(mgr.agy_cmd() + agy.dir_args(sdir) + passthrough)
     try:
         cred = FileBackend(sdir).read()
@@ -618,10 +614,6 @@ def build_parser() -> argparse.ArgumentParser:
                         "consume-first (soonest-reset); default: failover.strategy")
     s.add_argument("--no-failover", action="store_true",
                    help="plain session on one account, no quota watching")
-    s.add_argument("--share-history", action="store_true", help="share conversations with your default agy")
-    s.add_argument("--no-share", action="store_true", help="stop sharing conversations for this account")
-    s.add_argument("--require-session", action="store_true",
-                   help="refuse instead of running plain agy when the target is the default login")
 
     s = sub.add_parser("exec", help="run an agy -p task; on a quota error, continue it on the next account")
     s.add_argument("target", nargs="?", help="account to start on (default: picked by failover.strategy)")

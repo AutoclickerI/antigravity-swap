@@ -1,9 +1,9 @@
 """A slot only ever holds its own account's login.
 
 Several agy sessions can share one directory (the default ~/.gemini), and each writes its
-renewed token there. aswap used to save whatever login it found in a session's directory
-into that session's slot, so one account's login spread into every slot until all of them
-were the same account.
+renewed token there. aswap used to run the default account's sessions in that directory and
+save whatever login it found there into the session's slot, so one account's login spread
+into every slot until all of them were the same account.
 """
 
 import io
@@ -23,26 +23,27 @@ def slot_file_email(slot: int) -> str | None:
     return Credential(cred_path(slot).read_text()).identity().email
 
 
-def test_shared_default_dir_never_moves_a_login_into_another_slot(env, monkeypatch, capfd):
+def test_default_accounts_session_runs_in_its_own_dir(env, monkeypatch, capfd):
     env.plan({"a@x.io": "quota", "b@x.io": "ok"})
     add_accounts(env, "a@x.io", "b@x.io")
-    env.login("a@x.io")  # account 1 is the default login, so its session runs in the shared dir
+    env.login("a@x.io")  # account 1 is the default login
     real = supervise.subprocess.Popen
 
     def popen(cmd, *a, **k):
         proc = real(cmd, *a, **k)
-        if f"--gemini_dir={env.gdir}" in cmd:
+        if not env.calls() or len(env.calls()) == 1:
             deadline = time.time() + 10
             while not env.calls() and time.time() < deadline:  # the session has read its login
                 time.sleep(0.02)
-            env.login("b@x.io", expiry_in=7200)  # another session in the same dir renews b@ there
+            env.login("b@x.io", expiry_in=7200)  # a plain agy in the default dir renews b@ there
         return proc
 
     monkeypatch.setattr(supervise.subprocess, "Popen", popen)
     err = io.StringIO()
     rc = supervise.run_interactive(env.manager(), [], target="1", strategy="rotate", err=err, grace=0)
     assert rc == 0, err.getvalue()
-    assert env.calls()[0]["email"] == "a@x.io" and env.calls()[0]["gdir"] == str(env.gdir)
+    first = env.calls()[0]
+    assert first["email"] == "a@x.io" and first["gdir"] == str(paths.session_dir(1))
     assert slot_file_email(1) == "a@x.io"
     assert slot_file_email(2) == "b@x.io"
 

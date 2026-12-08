@@ -186,7 +186,7 @@ alias agy='aswap run --'          # bash/zsh; agy -c becomes aswap run -- -c
 
 `aswap run --no-failover` (or `aswap config set run.failover false`) runs a plain session on one account.
 
-**Where each account runs.** On Linux each account other than the default login gets its own agy directory under aswap's data folder, with your settings, MCP config, skills and finished first-run setup mirrored from `~/.gemini` on every launch, so several accounts run side by side. On Windows and keyring platforms agy has one login per machine, so a hop switches the default login, and says so.
+**Where each account runs.** On Linux every account, the default login's included, runs in its own agy directory under aswap's data folder, so several accounts run side by side and no session overwrites another account's login (agy writes each session's renewed login into its directory). Your settings, MCP config, skills and finished first-run setup are mirrored from `~/.gemini` on every launch. Conversations, brain, annotations and knowledge are linked to `~/.gemini`'s, so any account resumes any conversation, a hop continues it without copying, and `agy -c` continues the latest conversation in this folder whichever account ran it. On Windows and keyring platforms agy has one login per machine, so a hop switches the default login, and says so.
 
 Bind a directory to an account and a bare `aswap run` there starts on it:
 
@@ -197,7 +197,6 @@ aswap map                           # list bindings
 aswap unmap ~/work/client-app
 ```
 
-`--share-history` shares conversations between an account's directory and your default agy.
 
 ### Print-mode tasks: `aswap exec`
 
@@ -342,7 +341,7 @@ Rows may also carry `alias`, `disabled`, `limitedUntil` / `limitedReason`, `quar
 | macOS | `~/Library/Application Support/antigravity-swap/` |
 | Windows | `%LOCALAPPDATA%\antigravity-swap\` |
 
-Override with `ASWAP_HOME`. Inside: `accounts.json`, `credentials/<n>.json` (0600, folder 0700), `usage/`, `sessions/<n>/` (agy directories for `run` and `exec`), `settings.json`. `ASWAP_GEMINI_DIR` overrides agy's default `~/.gemini`.
+Override with `ASWAP_HOME`. Inside: `accounts.json`, `credentials/<n>.json` (0600, folder 0700) plus `credentials/by-account/<email>.json`, a copy of each login kept under its own account, `usage/`, `sessions/<n>/` (agy directories for `run` and `exec`), `settings.json`. `ASWAP_GEMINI_DIR` overrides agy's default `~/.gemini`.
 
 The stored logins and `aswap export` files are live credentials in plaintext. Treat them like SSH keys.
 

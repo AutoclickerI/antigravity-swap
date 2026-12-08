@@ -202,13 +202,12 @@ def run_exec(mgr: Manager, agy_args: list[str], target: str | None = None, strat
 
         run_args = args
         if conv_id:
-            if prev_dir is not None and not agy.copy_conversation(conv_id, prev_dir, gdir):
+            if prev_dir is not None and not agy.has_conversation(gdir, conv_id):
                 say(f"conversation {conv_id} was not found on disk; starting the prompt over")
                 conv_id = None
             else:
                 run_args = resume_args(args, conv_id, resume_prompt)
         say(f"running on account {acct.slot} ({acct.label})" + (f", continuing {conv_id}" if conv_id else ""))
-        started = time.time()
         try:
             rc, stdout, stderr, streamed = _run(cmd0 + agy.dir_args(gdir) + run_args, p["mode"], err, out)
         except KeyboardInterrupt:
@@ -216,7 +215,8 @@ def run_exec(mgr: Manager, agy_args: list[str], target: str | None = None, strat
             return 130
         _capture_dir(mgr, acct, gdir)
         result = last_json(stdout)
-        conv_id = (result or {}).get("conversation_id") or streamed or agy.newest_conversation(gdir, started) or conv_id
+        # from agy's own output only: in the shared store the newest file may be another task's
+        conv_id = (result or {}).get("conversation_id") or streamed or conv_id
         status = (result or {}).get("status")
         blob = stdout + "\n" + stderr
         failed = rc != 0 or (status is not None and str(status).upper() != "SUCCESS")
