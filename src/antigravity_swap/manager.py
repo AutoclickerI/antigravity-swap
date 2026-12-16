@@ -11,7 +11,7 @@ from antigravity_swap.credentials import Backend, Credential, CredentialError, F
 from antigravity_swap.fsutil import locked, read_json, write_json
 from antigravity_swap.settings import Settings
 from antigravity_swap.store import Account, Registry, StoreError, capture, load_cred, save_cred, usage_path
-from antigravity_swap.usage import UsageError, binding_used, fetch, weekly_reset
+from antigravity_swap.usage import UsageError, binding_used, fetch, weekly_pace, weekly_reset
 
 EXHAUSTED = 99.5
 
@@ -328,6 +328,15 @@ class Manager:
         scored = [(a, u) for a, u in scored if u is None or u < EXHAUSTED]
         if not scored:
             return None
+        if strategy == "pace":
+            room = [(a, u) for a, u in scored if u is None or u < threshold] or scored
+            def pace_key(item):
+                a, _u = item
+                reading = self.cached(a).get("reading")
+                p = weekly_pace(reading, pool, now)
+                wr = weekly_reset(reading, pool)
+                return (p is None, -(p or 0.0), wr if wr is not None else float("inf"), a.slot)
+            return min(room, key=pace_key)[0]
         if strategy == "consume-first":
             room = [(a, u) for a, u in scored if u is None or u < threshold]
             if not room:

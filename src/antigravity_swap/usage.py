@@ -131,6 +131,21 @@ def weekly_reset(reading: dict | None, pool: str) -> float | None:
     return min(ts) if ts else None
 
 
+WEEK_S = 604800.0
+MIN_PACE_RESET_S = 3600.0
+
+
+def weekly_pace(reading: dict | None, pool: str, now: float) -> float | None:
+    """Remaining weekly fraction divided by remaining week fraction: (rem/100) / (reset_s/WEEK_S)."""
+    vals = []
+    for b, w in windows(reading).items():
+        if in_pool(b, pool) and b.endswith("weekly"):
+            rem = max(0.0, 100.0 - float(w["used"]))
+            rs = WEEK_S if not w["resets_at"] else max(0.0, float(w["resets_at"]) - now)
+            vals.append((rem / 100.0) / min(1.0, max(rs, MIN_PACE_RESET_S) / WEEK_S))
+    return min(vals) if vals else None
+
+
 def earliest_recovery(reading: dict | None, pool: str, threshold: float) -> float | None:
     """When the binding window in the pool drops back under ``threshold``: its reset."""
     ts = [w["resets_at"] for b, w in windows(reading).items()

@@ -18,11 +18,12 @@ from antigravity_swap import paths
 from antigravity_swap.fsutil import locked, read_json, write_json
 from antigravity_swap.manager import EXHAUSTED, Manager, SwitchError
 from antigravity_swap.store import Registry
-from antigravity_swap.usage import binding_used, weekly_reset
+from antigravity_swap.usage import binding_used, weekly_pace, weekly_reset
 
 IDLE_POLL = 600.0       # other accounts: re-read about every ten minutes
 OTHERS_PER_TICK = 2     # bounded, so traffic stays flat however many accounts there are
 CONSUME_FIRST_MARGIN = 3600.0
+PACE_MARGIN = 0.10
 
 
 class Outcome(enum.IntEnum):
@@ -90,6 +91,25 @@ def decide(mgr: Manager, reg: Registry, active, policy: Policy, last_switch: flo
         if u is None or u >= policy.threshold:
             continue
         candidates.append((a, u))
+
+    if policy.strategy == "pace":
+        if not candidates:
+            if used >= policy.threshold:
+                return None, "every account is at or over the threshold", Outcome.BLOCKED, used
+            return None, "no other account has room", Outcome.NOTHING, used
+        mine = weekly_pace(mgr.cached(active).get("reading"), policy.pool, now)
+        best = min(candidates, key=lambda c: (
+            -(weekly_pace(mgr.cached(c[0]).get("reading"), policy.pool, now) or -1.0),
+            weekly_reset(mgr.cached(c[0]).get("reading"), policy.pool) or float("inf"),
+            c[0].slot,
+        ))
+        theirs = weekly_pace(mgr.cached(best[0]).get("reading"), policy.pool, now)
+        if used >= policy.threshold or (theirs is not None and (mine is None or theirs >= mine + PACE_MARGIN)):
+            if not exhausted and now - last_switch < policy.cooldown:
+                return None, "cooldown", Outcome.NOTHING, used
+            return best[0], ("over threshold" if used >= policy.threshold
+                             else f"higher pace ({theirs:.2f}x vs {mine:.2f}x)" if mine is not None else "higher pace"), None, used
+        return None, f"{used:.0f}% used ({mine:.2f}x pace), under {policy.threshold:.0f}%", Outcome.NOTHING, used
 
     if policy.strategy == "consume-first":
         if not candidates:

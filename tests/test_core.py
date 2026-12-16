@@ -175,6 +175,9 @@ def test_pick_strategies(env):
     assert mgr.pick(reg, "rotate", "gemini", current=cur).slot == 2
     assert mgr.pick(reg, "best", "gemini", current=cur).slot == 2
     assert mgr.pick(reg, "consume-first", "gemini", current=cur).slot == 3
+    assert mgr.pick(reg, "pace", "gemini", current=cur).slot == 3  # 30%/5h beats 80%/5d
+    put_usage(3, reading(gw=80, week_reset_in=4 * 86400))  # 20%/4d = 0.35x < 80%/5d = 1.12x
+    assert mgr.pick(reg, "pace", "gemini", current=cur).slot == 2  # pace picks higher rem/reset_s over sooner reset
     reg.get(2).disabled = True
     assert mgr.pick(reg, "rotate", "gemini", current=cur).slot == 3
     assert mgr.pick(reg, "next-available", "gemini", current=reg.get(3)).slot == 1
@@ -233,6 +236,23 @@ def test_auto_consume_first(env):
     put_usage(2, reading(gw=40, week_reset_in=86400))
     t, *_ = _decide(env, mgr, reg, p)
     assert t.slot == 2  # its weekly window is about to reset: spend it first
+
+
+def test_auto_pace(env):
+    from antigravity_swap.auto import Outcome, Policy
+    mgr, reg = add_accounts(env, "a@x.io", "b@x.io")
+    env.login("a@x.io")
+    p = Policy(strategy="pace")
+    # Account 1: 29% rem / 3.8d (0.53x), Account 2: 55% rem / 4.3d (0.90x) -> switch to higher pace
+    put_usage(1, reading(gw=71, week_reset_in=int(3.8 * 86400)))
+    put_usage(2, reading(gw=45, week_reset_in=int(4.3 * 86400)))
+    t, why, *_ = _decide(env, mgr, reg, p)
+    assert t.slot == 2 and "higher pace" in why
+    # Within PACE_MARGIN (0.10): hold to avoid ping-pong
+    put_usage(1, reading(gw=50, week_reset_in=4 * 86400))  # 0.875x
+    put_usage(2, reading(gw=47, week_reset_in=4 * 86400))  # 0.9275x
+    t, _, out, _ = _decide(env, mgr, reg, p)
+    assert t is None and out == Outcome.NOTHING
 
 
 def test_auto_once_switches(env, monkeypatch):

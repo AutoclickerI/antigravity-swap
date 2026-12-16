@@ -8,8 +8,8 @@ from typing import Any, Callable
 from antigravity_swap import paths
 from antigravity_swap.fsutil import read_json, write_json
 
-STRATEGIES = ("best", "consume-first")
-PICK_STRATEGIES = ("rotate", "best", "next-available", "consume-first")
+STRATEGIES = ("best", "consume-first", "pace")
+PICK_STRATEGIES = ("rotate", "best", "next-available", "consume-first", "pace")
 # Plain-English names for the same strategies; either spelling works anywhere.
 STRATEGY_ALIASES = {"most-quota": "best", "round-robin": "rotate", "soonest-reset": "consume-first"}
 # Keys that were renamed; a value saved under the old name still counts.
@@ -45,7 +45,7 @@ KEYS: dict[str, Key] = {k.name: k for k in [
         "A proactive switch must land on an account at least this many points less used (0-50).",
         lambda v: 0 <= v <= 50),
     Key("autoswitch.strategy", "best", str,
-        "best: most headroom. consume-first: weekly window that resets soonest.", choices=STRATEGIES),
+        "best: most headroom. consume-first: soonest weekly reset. pace: highest rem/reset_s.", choices=STRATEGIES),
     Key("autoswitch.pool", "gemini", str,
         "Which quota pool drives decisions: gemini, 3p (Claude/GPT through agy) or all.", choices=POOLS),
     Key("switch.verify", True, bool,
@@ -55,7 +55,7 @@ KEYS: dict[str, Key] = {k.name: k for k in [
         "account and continues the same conversation."),
     Key("failover.strategy", "best", str,
         "How run and exec pick the next account: best (most-quota), rotate (round-robin), "
-        "next-available, consume-first (soonest-reset).", choices=PICK_STRATEGIES),
+        "next-available, consume-first (soonest-reset), pace (highest rem/reset_s).", choices=PICK_STRATEGIES),
     Key("failover.max_hops", 0, int, "Most account changes in one run; 0 means every account once.",
         lambda v: v >= 0),
     Key("failover.resume_prompt",
