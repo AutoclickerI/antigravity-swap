@@ -24,6 +24,10 @@ def main(argv):
     if os.environ.get("ASWAP_GEMINI_DIR") and not any(a.startswith("--gemini_dir=") for a in argv):
         gdir = Path(os.environ["ASWAP_GEMINI_DIR"])
     tok_path = gdir / "antigravity-cli" / "antigravity-oauth-token"
+    unified = tok_path.with_name("antigravity-oauth-token-unified")
+    marker = tok_path.with_name("antigravity-oauth-token-unified-session")
+    if unified.exists() and (marker.exists() or not tok_path.exists()):
+        tok_path = unified
     plan = json.loads(Path(os.environ["FAKE_AGY_PLAN"]).read_text())
     try:
         cred = json.loads(tok_path.read_text())
@@ -39,7 +43,7 @@ def main(argv):
     with open(os.environ["FAKE_AGY_LOG"], "a") as fh:
         fh.write(json.dumps({"email": email, "args": rest, "gdir": str(gdir)}) + "\n")
 
-    if rest and rest[0] == "models":
+    if rest and rest[0] in ("models", "usage"):
         if behaviour == "dead" or cred is None:
             print("Fetching available models...")
             print("Error: Please sign in to view available models.", file=sys.stderr)
@@ -49,7 +53,19 @@ def main(argv):
             return 1
         cred["token"]["expiry"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
         cred["token"]["access_token"] = "renewed-" + email
+        if cred.get("unified"):  # renewals of a newer login always go to its own file
+            tok_path = unified
+            marker.touch()
         tok_path.write_text(json.dumps(cred))
+        if rest[0] == "usage":
+            print(json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+                {"name": "Gemini Models", "buckets": [
+                    {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.75,
+                     "reset_time": "2027-01-08T09:25:22Z"},
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": 1}]},
+                {"name": "Claude and GPT models", "buckets": [
+                    {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1}]}]}}}))
+            return 0
         print("gemini-3.8-flash-high\tGemini 3.8 Flash (High)")
         return 0
 

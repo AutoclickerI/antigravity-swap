@@ -13,6 +13,9 @@ Where the blob lives depends on the platform:
 * Linux without a desktop keyring: a 0600 file, ``<gemini_dir>/antigravity-cli/antigravity-oauth-token``.
   ``agy --gemini_dir=<dir>`` reads the file in that directory, so several accounts can run
   side by side. This is the only backend that isolates sessions.
+  agy 1.6 saves newer sign-ins, and their renewals, in ``antigravity-oauth-token-unified``
+  and reads that file first while ``antigravity-oauth-token-unified-session`` exists. It
+  also accepts the same blob under the older name, which is the one aswap writes.
 * Windows: Credential Manager, generic credential ``gemini:antigravity``. It is global:
   ``--gemini_dir`` does not change which login agy uses.
 * macOS and desktop Linux: the system keyring (service ``gemini``, user ``antigravity``).
@@ -31,7 +34,7 @@ from datetime import datetime
 from pathlib import Path
 
 from antigravity_swap.fsutil import write_atomic
-from antigravity_swap.paths import IS_MACOS, IS_WINDOWS, token_file
+from antigravity_swap.paths import IS_MACOS, IS_WINDOWS, token_file, unified_marker, unified_token_file
 
 KEYRING_SERVICE = "gemini"
 KEYRING_USER = "antigravity"
@@ -88,6 +91,11 @@ class Credential:
         if exp is None:
             return False
         return (now or time.time()) + margin >= exp
+
+    @property
+    def unified(self) -> bool:
+        """Made with agy 1.6's newer sign-in. ``usage.fetch`` gets no quota for these."""
+        return self.data.get("unified") is True
 
     def identity(self) -> Identity:
         claims = jwt_claims(self.data.get("id_token"))
@@ -153,16 +161,34 @@ class FileBackend(Backend):
     def __init__(self, gdir: Path):
         self.gdir = gdir
         self.path = token_file(gdir)
+        self.unified = unified_token_file(gdir)
+        self.marker = unified_marker(gdir)
+
+    def source(self) -> Path:
+        """The file agy itself would read its login from."""
+        if self.unified.exists() and (self.marker.exists() or not self.path.exists()):
+            return self.unified
+        return self.path
+
+    def exists(self) -> bool:
+        return self.source().exists()
+
+    def clear(self) -> None:
+        for p in (self.marker, self.unified, self.path):
+            p.unlink(missing_ok=True)
 
     def read(self) -> Credential | None:
         try:
-            raw = self.path.read_text(encoding="utf-8")
+            raw = self.source().read_text(encoding="utf-8")
         except OSError:
             return None
         return Credential(raw)
 
     def write(self, cred: Credential) -> None:
         write_atomic(self.path, cred.raw, private=True)
+        # Left in place, a unified login would keep winning over the one just written.
+        self.marker.unlink(missing_ok=True)
+        self.unified.unlink(missing_ok=True)
 
 
 class WindowsBackend(Backend):
@@ -304,7 +330,7 @@ def default_backend(gdir: Path) -> Backend:
         return table[forced]()
     if IS_WINDOWS:
         return WindowsBackend()
-    if fb.path.exists():
+    if fb.exists():
         return fb
     if IS_MACOS:
         kc = MacKeychainBackend()

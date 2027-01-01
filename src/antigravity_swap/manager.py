@@ -11,7 +11,7 @@ from antigravity_swap.credentials import Backend, Credential, CredentialError, F
 from antigravity_swap.fsutil import locked, read_json, write_json
 from antigravity_swap.settings import Settings
 from antigravity_swap.store import Account, Registry, StoreError, capture, load_cred, save_cred, usage_path
-from antigravity_swap.usage import UsageError, binding_used, fetch, weekly_pace, weekly_reset
+from antigravity_swap.usage import UsageError, binding_used, fetch, from_agy, weekly_pace, weekly_reset
 
 EXHAUSTED = 99.5
 
@@ -165,7 +165,7 @@ class Manager:
         stored = load_cred(acct)
         if self.isolates:
             sess = FileBackend(paths.session_dir(acct.slot))
-            if sess.path.exists():
+            if sess.exists():
                 try:
                     live = sess.read()
                 except CredentialError:
@@ -202,6 +202,9 @@ class Manager:
             if cred is None:
                 status, err = "no_login", "no stored login"
                 break
+            if cred.unified:
+                status, err, reading = self._usage_through_agy(acct, cred, is_active)
+                break
             if cred.expired() and not renewed:
                 cred, renewed, renew_status = self._renew(reg, acct, is_active)
                 if renew_status:
@@ -234,6 +237,41 @@ class Manager:
                 capture(acct, cred)
                 return cred, False
         return self._freshest(acct), False
+
+    def _usage_through_agy(self, acct: Account, cred: Credential, is_active: bool):
+        """Quota of a unified login, which only agy itself can read. Returns (status, error, reading)."""
+        try:
+            cmd = self.agy_cmd()
+        except agy.AgyNotFound:
+            return "unavailable", "agy not found", None
+        if is_active:
+            gdir, backend = self.gdir, self.backend
+        elif self.isolates:
+            gdir = paths.session_dir(acct.slot)
+            backend = FileBackend(gdir)
+            try:
+                live = backend.read()
+            except CredentialError:
+                live = None
+            if live is None or live.raw != cred.raw:
+                agy.prepare_session(acct, default_gdir=self.gdir)
+        else:
+            return "unavailable", "only the active login can be read on this platform", None
+        check, out = agy.read_usage(cmd, gdir)
+        try:
+            capture(acct, backend.read())  # agy may have renewed it
+        except (OSError, CredentialError):
+            pass
+        if not check.ok:
+            if check.kind in ("signin", "verify"):
+                acct.quarantined = True
+                acct.quarantine_reason = "login rejected" if check.kind == "signin" else "account needs verification"
+                return "dead_login", check.message, None
+            return "unavailable", check.message or check.kind, None
+        try:
+            return "ok", None, from_agy(out)
+        except UsageError as e:
+            return "unavailable", e.kind, None
 
     def _renew(self, reg: Registry, acct: Account, is_active: bool):
         """Renew one account's access token with ``agy models``. Returns (cred, renewed, failure)."""

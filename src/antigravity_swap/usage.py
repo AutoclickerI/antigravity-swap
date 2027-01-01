@@ -82,6 +82,23 @@ def fetch(token: str, project: str | None = None) -> dict:
     raise last or UsageError("network", "no host answered")
 
 
+def from_agy(text: str) -> dict:
+    """The reading in what ``agy usage --json`` prints. Raises UsageError."""
+    try:
+        data = json.loads(text)["command"]["data"]
+        groups = normalize({"groups": [
+            {"displayName": g.get("name"), "buckets": [
+                {"bucketId": b.get("id"), "window": b.get("window"), "disabled": b.get("disabled"),
+                 "remainingFraction": b.get("remaining_fraction"), "resetTime": b.get("reset_time")}
+                for b in g.get("buckets") or []]}
+            for g in data.get("groups") or []]})
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise UsageError("empty", "agy usage printed no quota") from None
+    if not groups:
+        raise UsageError("empty", "agy usage printed no quota")
+    return {"ts": time.time(), "groups": groups}
+
+
 def normalize(resp: dict) -> list[dict]:
     groups = []
     for g in resp.get("groups") or []:

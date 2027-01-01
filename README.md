@@ -102,7 +102,7 @@ Numbers are **used** percent per window, with when each window resets. agy meter
 
 **Running instances** lists every agy session on the machine, grouped by working directory, with the account it runs on: a session in an aswap directory by its slot, one started with `--gemini_dir` by the login in that directory, and one on the default login by whichever account was active when it started. A session that started before the first switch aswap recorded shows as "account unknown".
 
-Readings come from the same endpoint the agy CLI uses. When an account's access token has expired, aswap renews it by running `agy models`, which lists models and spends no quota.
+Readings come from the same endpoint the agy CLI uses. When an account's access token has expired, aswap renews it by running `agy models`, which lists models and spends no quota. Accounts signed in with agy 1.6's newer login are read by running `agy usage --json`, since that endpoint returns nothing for them.
 
 ### Switch accounts
 

@@ -40,6 +40,16 @@ def token_file(gdir: Path) -> Path:
     return cli_dir(gdir) / "antigravity-oauth-token"
 
 
+def unified_token_file(gdir: Path) -> Path:
+    """Where agy 1.6 keeps a login made with its newer, unified sign-in."""
+    return cli_dir(gdir) / "antigravity-oauth-token-unified"
+
+
+def unified_marker(gdir: Path) -> Path:
+    """Empty file agy leaves beside the unified login; while it exists, that login wins."""
+    return cli_dir(gdir) / "antigravity-oauth-token-unified-session"
+
+
 def accounts_file() -> Path:
     return data_dir() / "accounts.json"
 

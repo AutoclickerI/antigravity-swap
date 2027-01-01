@@ -72,20 +72,30 @@ def check_login(agy: list[str], gdir: Path | None, timeout: float = 60) -> Check
 
     It lists models and spends no quota. agy writes the renewed token back itself.
     """
+    return _ask(agy, gdir, ["models"], timeout)[0]
+
+
+def read_usage(agy: list[str], gdir: Path | None, timeout: float = 60) -> tuple[Check, str]:
+    """Run ``agy usage --json`` and return its output. Like ``agy models``, it spends no
+    quota and renews an expired access token."""
+    return _ask(agy, gdir, ["usage", "--json"], timeout)
+
+
+def _ask(agy: list[str], gdir: Path | None, args: list[str], timeout: float) -> tuple[Check, str]:
     try:
-        r = subprocess.run(agy + dir_args(gdir) + ["models"], stdin=subprocess.DEVNULL,
+        r = subprocess.run(agy + dir_args(gdir) + args, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=timeout)
     except subprocess.TimeoutExpired:
-        return Check(False, "timeout", f"agy models did not answer in {timeout:.0f}s")
+        return Check(False, "timeout", f"agy {args[0]} did not answer in {timeout:.0f}s"), ""
     except OSError as e:
-        return Check(False, "error", str(e))
+        return Check(False, "error", str(e)), ""
     out = (r.stdout or "") + (r.stderr or "")
     if r.returncode == 0:
-        return Check(True, "ok")
+        return Check(True, "ok"), r.stdout or ""
     kind = classify_failure(out)
     msg = next((ln.strip() for ln in out.splitlines() if ln.strip() and "Fetching" not in ln), "")
-    return Check(False, kind if kind != "quota" else "error", msg[:300])
+    return Check(False, kind if kind != "quota" else "error", msg[:300]), ""
 
 
 def parse_reset(text: str) -> float | None:
@@ -131,13 +141,13 @@ def prepare_session(acct: Account, default_gdir: Path | None = None) -> Path:
     stored = load_cred(acct)
     fb = FileBackend(sdir)
     try:
-        current = fb.read() if fb.path.exists() else None
+        current = fb.read() if fb.exists() else None
     except CredentialError:
         current = None
     if stored is not None and (current is None or not owns(acct, current) or stored.newer_than(current)):
         fb.write(stored)
-    elif stored is None and fb.path.exists() and not owns(acct, current):
-        fb.path.unlink()
+    elif stored is None and fb.exists() and not owns(acct, current):
+        fb.clear()
 
     dcli = paths.cli_dir(default_gdir)
     if (dcli / "settings.json").is_file():
