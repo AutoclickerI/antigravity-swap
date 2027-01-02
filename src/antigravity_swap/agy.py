@@ -18,7 +18,7 @@ from antigravity_swap.store import Account, load_cred, owns
 QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|Individual quota reached|\bcode 429\b", re.I)
 RESET_RE = re.compile(r"Resets in\s+((?:\d+h)?\s*(?:\d+m)?\s*(?:\d+(?:\.\d+)?s)?)", re.I)
 SIGNIN_RE = re.compile(r"Authentication required|Please visit the URL to log in|Please sign in", re.I)
-VERIFY_RE = re.compile(r"Verify your account|not eligible for Antigravity", re.I)
+VERIFY_RE = re.compile(r"Verify your account|account verification is required|not eligible for Antigravity", re.I)
 
 SHARED_HISTORY = ("conversations", "brain", "annotations", "knowledge")
 
@@ -91,9 +91,10 @@ def _ask(agy: list[str], gdir: Path | None, args: list[str], timeout: float) -> 
     except OSError as e:
         return Check(False, "error", str(e)), ""
     out = (r.stdout or "") + (r.stderr or "")
-    if r.returncode == 0:
-        return Check(True, "ok"), r.stdout or ""
     kind = classify_failure(out)
+    if (r.returncode == 0 and (r.stdout or "").strip() and kind not in ("signin", "verify", "quota")
+            and not re.search(r"^\s*Error:", out, re.I | re.M)):
+        return Check(True, "ok"), r.stdout
     msg = next((ln.strip() for ln in out.splitlines() if ln.strip() and "Fetching" not in ln), "")
     return Check(False, kind if kind != "quota" else "error", msg[:300]), ""
 

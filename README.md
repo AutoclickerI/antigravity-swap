@@ -122,7 +122,9 @@ aswap switch work                 # by alias, once set with `aswap alias 2 work`
 
 Or let aswap choose: `aswap switch --strategy most-quota`, `round-robin`, `next-available` or `soonest-reset` (see [Strategies](#strategies)).
 
-After writing the new login, aswap runs `agy models` to prove it works. If the login was revoked, aswap switches back, quarantines that account, and tells you to re-add it.
+After writing the new login, aswap runs `agy models` to check it. If agy rejects the login or requests verification, aswap switches back and quarantines the account.
+
+Complete any verification requested by agy. With renewal enabled, the next fresh quota reading checks a quarantined login again with `agy models`. Both checks must succeed for the same account. Run `aswap refresh 2` to check account 2 now. Cached readings cannot clear quarantine, and existing quota holds remain in effect. If the login was revoked, sign in again and run `aswap add`. On platforms with one global login, only the active account can recover automatically.
 
 **New agy launches use the new account. A session that is already running keeps the account it started with**, because agy holds its token in memory. Sessions started with `aswap run` move to the next account on their own when they run out.
 

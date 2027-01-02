@@ -10,7 +10,7 @@ from antigravity_swap import agy, paths
 from antigravity_swap.credentials import Backend, Credential, CredentialError, FileBackend, default_backend
 from antigravity_swap.fsutil import locked, read_json, write_json
 from antigravity_swap.settings import Settings
-from antigravity_swap.store import Account, Registry, StoreError, capture, load_cred, save_cred, usage_path
+from antigravity_swap.store import Account, Registry, StoreError, capture, load_cred, owns, save_cred, usage_path
 from antigravity_swap.usage import UsageError, binding_used, fetch, from_agy, weekly_pace, weekly_reset
 
 EXHAUSTED = 99.5
@@ -129,8 +129,8 @@ class Manager:
                force: bool = False) -> SwitchResult:
         """Make ``target`` the login plain ``agy`` uses. New agy launches pick it up."""
         if target.quarantined and not force:
-            raise SwitchError(f"account {target.slot} is quarantined ({target.quarantine_reason}); "
-                              f"sign in with it and run: aswap add --slot {target.slot}")
+            raise SwitchError(f"account {target.slot} is quarantined ({target.quarantine_reason}). "
+                              f"After signing in or verifying it, run aswap refresh {target.slot}.")
         prev = self.capture_active(reg)
         if prev and prev.slot == target.slot and not force:
             return SwitchResult(False, prev, target, "already active")
@@ -153,8 +153,8 @@ class Manager:
                     target.quarantine_reason = "login rejected" if check.kind == "signin" else "account needs verification"
                     if before is not None:
                         self.backend.write(before)
-                    raise SwitchError(f"account {target.slot} login does not work ({check.message}); "
-                                      f"switched back. It is quarantined until you re-add it.")
+                    raise SwitchError(f"account {target.slot} login does not work ({check.message}). "
+                                      f"Switched back. After verification, run aswap refresh {target.slot}.")
                 if check.ok:
                     capture(target, self.current_login())
         record_switch(target.slot)
@@ -202,6 +202,9 @@ class Manager:
             if cred is None:
                 status, err = "no_login", "no stored login"
                 break
+            if not owns(acct, cred):
+                status, err = "no_login", "login changed during refresh"
+                break
             if cred.unified:
                 status, err, reading = self._usage_through_agy(acct, cred, is_active)
                 break
@@ -224,6 +227,18 @@ class Manager:
                 status = "token_expired" if e.kind == "auth" else "unavailable"
                 err = e.kind
                 break
+        # The quota endpoint can succeed while agy still rejects the login. Require
+        # a fresh reading and a successful agy models check for the same account.
+        if (acct.quarantined and acct.quarantine_reason in ("login rejected", "account needs verification")
+                and not acct.disabled and (is_active or self.isolates) and self.settings.get("usage.renew")
+                and status == "ok" and reading and reading.get("groups")):
+            failure = None
+            if not renewed:
+                cred, _, failure = self._renew(reg, acct, is_active)
+            if failure:
+                status, err = failure
+            else:
+                acct.quarantined, acct.quarantine_reason = False, None
         # With no login of its own, an older reading may be another account's numbers.
         new = {"status": status, "error": err, "checked_at": time.time(),
                "reading": None if status == "no_login" else reading or rec.get("reading")}
@@ -259,15 +274,18 @@ class Manager:
             return "unavailable", "only the active login can be read on this platform", None
         check, out = agy.read_usage(cmd, gdir)
         try:
-            capture(acct, backend.read())  # agy may have renewed it
+            live = backend.read()
+            capture(acct, live)  # agy may have renewed it
         except (OSError, CredentialError):
-            pass
+            live = None
         if not check.ok:
             if check.kind in ("signin", "verify"):
                 acct.quarantined = True
                 acct.quarantine_reason = "login rejected" if check.kind == "signin" else "account needs verification"
                 return "dead_login", check.message, None
             return "unavailable", check.message or check.kind, None
+        if not owns(acct, live):
+            return "no_login", "login changed during usage check", None
         try:
             return "ok", None, from_agy(out)
         except UsageError as e:
@@ -303,6 +321,8 @@ class Manager:
                 acct.quarantine_reason = "login rejected" if check.kind == "signin" else "account needs verification"
                 return cred, True, ("dead_login", check.message)
             return cred, True, ("unavailable", check.message or check.kind)
+        if not owns(acct, cred):
+            return None, True, ("no_login", "login changed during verification")
         return cred, True, None
 
     def _renew_by_swap(self, cmd: list[str], acct: Account):

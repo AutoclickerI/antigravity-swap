@@ -85,6 +85,47 @@ def test_a_rejected_unified_login_is_quarantined(env, tmp_path):
     assert rec["status"] == "dead_login" and acct.quarantined
 
 
+@pytest.mark.parametrize("active", [True, False])
+def test_verified_recovery_keeps_quota_holds(env, tmp_path, active):
+    from test_core import put_usage, reading
+
+    mgr = env.manager()
+    reg, acct = add_unified(env, tmp_path)
+    if active:
+        env.backend.write(load_cred(acct))
+    current = mgr.active(reg)
+    env.plan({acct.email: "verify"})
+    assert mgr.refresh_usage(reg, acct, active=current)["status"] == "dead_login"
+    assert acct.quarantined and acct.quarantine_reason == "account needs verification"
+
+    env.plan({acct.email: "ok"})
+    acct.limited_until = 4000000000
+    acct.limited_pools = {"gemini": 4000000001}
+    put_usage(acct.slot, reading())
+    assert mgr.refresh_usage(reg, acct, active=current)["status"] == "ok"
+    assert acct.quarantined  # a cached success is not evidence of recovery
+    assert mgr.refresh_usage(reg, acct, active=current, force=True)["status"] == "ok"
+    assert not acct.quarantined and acct.quarantine_reason is None
+    assert acct.limited_until == 4000000000 and acct.limited_pools == {"gemini": 4000000001}
+    assert [c["args"] for c in env.calls()] == [["usage", "--json"], ["usage", "--json"], ["models"]]
+
+
+def test_recheck_rejects_an_identity_change(env, tmp_path, monkeypatch):
+    reg, acct = add_unified(env, tmp_path)
+    env.backend.write(load_cred(acct))
+    env.plan({acct.email: "ok"})
+    acct.quarantined, acct.quarantine_reason = True, "login rejected"
+
+    def changed_login(*args):
+        env.login("other@x.io")
+        return agy.Check(True, "ok")
+
+    monkeypatch.setattr(agy, "check_login", changed_login)
+    rec = env.manager().refresh_usage(reg, acct, active=acct, force=True)
+    assert acct.quarantined and rec["status"] != "ok"
+    assert load_cred(acct).identity().email == acct.email
+
+
 def test_switching_works_both_ways_after_a_renewal(env, tmp_path):
     env.plan({"new@x.io": "ok", "old@x.io": "ok"})
     env.login("old@x.io")

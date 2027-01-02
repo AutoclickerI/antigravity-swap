@@ -268,6 +268,66 @@ def test_auto_once_switches(env, monkeypatch):
     assert env.backend.read().identity().email == "b@x.io"
 
 
+def test_legacy_quarantine_needs_both_fresh_usage_and_a_working_login(env, monkeypatch):
+    from antigravity_swap import manager
+
+    mgr, reg = add_accounts(env, "a@x.io", "b@x.io")
+    acct = reg.get(1)
+    acct.quarantined, acct.quarantine_reason = True, "login rejected"
+    put_usage(acct.slot, reading())
+    # The offline fixture returns a network error with a prior reading still on disk.
+    assert mgr.refresh_usage(reg, acct, force=True)["status"] == "unavailable"
+    assert acct.quarantined and not env.calls()
+    monkeypatch.setattr(manager, "fetch", lambda *args: reading())
+    env.plan({acct.email: "dead"})
+    assert mgr.refresh_usage(reg, acct, force=True)["status"] == "dead_login"
+    assert acct.quarantined
+    env.plan({acct.email: "ok"})
+    assert mgr.refresh_usage(reg, acct, force=True)["status"] == "ok"
+    assert not acct.quarantined and acct.quarantine_reason is None
+    assert mgr.active(reg).slot == 2
+
+
+@pytest.mark.parametrize("out", ["", "Verify your account to continue.", "Please sign in",
+                                 "Account verification is required", "Error: service unavailable"])
+def test_zero_exit_without_a_valid_model_response_is_not_proof_of_login(monkeypatch, out):
+    from subprocess import CompletedProcess
+    monkeypatch.setattr(agy.subprocess, "run", lambda *a, **kw: CompletedProcess([], 0, out, ""))
+    assert not agy.check_login(["agy"], None).ok
+
+
+def test_recovery_reuses_a_successful_renewal(env, monkeypatch):
+    from antigravity_swap import manager
+
+    mgr, reg = add_accounts(env, "a@x.io")
+    acct = reg.get(1)
+    acct.quarantined, acct.quarantine_reason = True, "login rejected"
+    env.login(acct.email, expiry_in=-60)
+    env.plan({acct.email: "ok"})
+    monkeypatch.setattr(manager, "fetch", lambda *args: reading())
+    assert mgr.refresh_usage(reg, acct, active=acct)["status"] == "ok"
+    assert not acct.quarantined
+    assert [c["args"] for c in env.calls()] == [["models"]]
+
+
+@pytest.mark.parametrize("case", ["disabled", "unknown reason", "renew off", "empty reading"])
+def test_refresh_respects_other_restrictions(env, monkeypatch, case):
+    from antigravity_swap import manager
+
+    mgr, reg = add_accounts(env, "a@x.io")
+    acct = reg.get(1)
+    acct.quarantined = True
+    acct.quarantine_reason = "other" if case == "unknown reason" else "login rejected"
+    acct.disabled = case == "disabled"
+    if case == "renew off":
+        mgr.settings.set("usage.renew", "off")
+    env.plan({acct.email: "ok"})
+    monkeypatch.setattr(manager, "fetch", lambda *args: {"groups": []} if case == "empty reading" else reading())
+    mgr.refresh_usage(reg, acct, active=acct)
+    assert acct.quarantined and not env.calls()
+    assert acct.disabled == (case == "disabled")
+
+
 def test_renew_inactive_by_swap_on_global_login(env, monkeypatch):
     """Windows-style single login: an expired non-active account is renewed and the default restored."""
     from antigravity_swap import manager
