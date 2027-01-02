@@ -31,6 +31,15 @@ def test_resume_args():
         ["--model", "m", "--conversation", "abc", "-i", "go on"]
 
 
+def test_global_log_flag_precedes_subcommand(env):
+    env.plan({"a@x.io": "ok"})
+    add_accounts(env, "a@x.io")
+    rc, err = run(env, ["models"])
+    assert rc == 0, err
+    args = env.calls()[0]["args"]
+    assert args[0].startswith("--log-file=") and args[1:] == ["models"]
+
+
 def test_session_moves_to_next_account_and_continues(env, capfd):
     env.plan({"a@x.io": "quota", "b@x.io": "ok", "c@x.io": "ok"})
     add_accounts(env, "a@x.io", "b@x.io", "c@x.io")

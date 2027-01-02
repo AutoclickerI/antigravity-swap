@@ -196,7 +196,8 @@ def run_interactive(mgr: Manager, agy_args: list[str], target: str | None = None
                 say(f"conversation {conv} was not found on disk; starting a fresh session")
                 run_args = list(agy_args)
         logpath = Path(user_log) if user_log else logdir / f"{os.getpid()}-{hops}.log"
-        launch = run_args if user_log else run_args + [f"--log-file={logpath}"]
+        # agy parses global options only before a subcommand such as models or usage.
+        launch = run_args if user_log else [f"--log-file={logpath}", *run_args]
         watch = LogWatch(logpath, from_end=bool(user_log))
         watch.start()
         nxt = None
