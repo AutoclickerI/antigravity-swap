@@ -379,3 +379,88 @@ def test_quota_user_agent_is_agys_own(monkeypatch):
     usage.fetch("tok")
     assert seen["ua"].startswith("antigravity/cli/")
     assert seen["ua"].split("/", 2)[2][:1].isdigit()
+
+
+def test_refresh_auto_clears_stale_pool_holds_after_usage_reset(env, monkeypatch):
+    """Like codex-quota, fresh usage showing real headroom clears stale quota holds per pool."""
+    from antigravity_swap import manager
+
+    mgr, reg = add_accounts(env, "a@x.io")
+    acct = reg.get(1)
+    now = time.time()
+    # Gemini was reset by the provider (8% weekly / 29% 5h), 3p is still 100% exhausted.
+    acct.limited_pools = {"gemini": now + 3600, "3p": now + 3600}
+    acct.limited_pools_at = {"gemini": now - 120, "3p": now - 120}
+    monkeypatch.setattr(manager, "fetch", lambda *args: reading(g5=29, gw=8, p5=0, pw=100))
+
+    rec = mgr.refresh_usage(reg, acct, force=True, active=acct)
+    assert rec["status"] == "ok"
+    assert "gemini" not in acct.limited_pools and "gemini" not in acct.limited_pools_at
+    assert "3p" in acct.limited_pools  # still exhausted -> hold kept
+
+
+def test_refresh_clears_legacy_pool_holds_only_on_fresh_fetch(env, monkeypatch):
+    """Legacy holds without limited_pools_at clear on a fresh live fetch, not a cached hit."""
+    from antigravity_swap import manager
+
+    mgr, reg = add_accounts(env, "a@x.io")
+    acct = reg.get(1)
+    now = time.time()
+    acct.limited_pools = {"gemini": now + 3600}
+    acct.limited_pools_at = {}
+    put_usage(acct.slot, reading(g5=0, gw=0))
+    monkeypatch.setattr(manager, "fetch", lambda *args: reading(g5=0, gw=0))
+
+    assert mgr.refresh_usage(reg, acct, force=False, active=acct)["status"] == "ok"
+    assert "gemini" in acct.limited_pools  # cache hit alone does not clear legacy hold
+    assert mgr.refresh_usage(reg, acct, force=True, active=acct)["status"] == "ok"
+    assert "gemini" not in acct.limited_pools
+
+
+def test_refresh_keeps_recent_manual_and_failed_probe_holds(env, monkeypatch):
+    """Freshly recorded holds (within margin), manual holds, and failed probes stay held."""
+    from antigravity_swap import manager
+    from antigravity_swap.usage import UsageError
+
+    mgr, reg = add_accounts(env, "a@x.io")
+    acct = reg.get(1)
+    now = time.time()
+    acct.limited_until = now + 7200
+    acct.limited_reason = "set by hand"
+    acct.limited_at = now - 600
+    acct.limited_pools = {"gemini": now + 3600, "3p": now - 10}  # 3p already expired
+    acct.limited_pools_at = {"gemini": now, "3p": now - 600}
+    monkeypatch.setattr(manager, "fetch", lambda *args: reading(g5=0, gw=0, p5=0, pw=0))
+
+    rec = mgr.refresh_usage(reg, acct, force=True, active=acct)
+    assert rec["status"] == "ok"
+    assert acct.limited_until > now and acct.limited_reason == "set by hand"  # manual hold never auto-cleared
+    assert "gemini" in acct.limited_pools  # recorded within RECONCILE_MARGIN_S
+    assert "3p" not in acct.limited_pools  # expired hold pruned
+
+    # Failed probe does not clear an older quota hold either.
+    acct.limited_pools_at = {"gemini": now - 600}
+    monkeypatch.setattr(manager, "fetch", lambda *args: (_ for _ in ()).throw(UsageError("network", "down")))
+    rec = mgr.refresh_usage(reg, acct, force=True, active=acct)
+    assert rec["status"] == "unavailable"
+    assert "gemini" in acct.limited_pools
+
+
+def test_refresh_auto_clears_all_pool_quota_hold_when_all_pools_recover(env, monkeypatch):
+    """An automatic all-pool quota hold clears when fresh usage shows headroom across all pools."""
+    from antigravity_swap import manager
+
+    mgr, reg = add_accounts(env, "a@x.io")
+    acct = reg.get(1)
+    now = time.time()
+    acct.limited_until = now + 3600
+    acct.limited_reason = "quota: Individual quota reached"
+    acct.limited_at = now - 120
+    monkeypatch.setattr(manager, "fetch", lambda *args: reading(g5=5, gw=10, p5=0, pw=100))
+
+    mgr.refresh_usage(reg, acct, force=True, active=acct)
+    assert acct.limited_until > now  # 3p still 100% -> kept
+
+    monkeypatch.setattr(manager, "fetch", lambda *args: reading(g5=5, gw=10, p5=0, pw=20))
+    mgr.refresh_usage(reg, acct, force=True, active=acct)
+    assert acct.limited_until == 0.0 and acct.limited_reason is None and acct.limited_at == 0.0

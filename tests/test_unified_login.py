@@ -2,6 +2,7 @@
 -unified-session file exists, reads that one first."""
 
 import json
+import time
 
 import pytest
 
@@ -100,7 +101,9 @@ def test_verified_recovery_keeps_quota_holds(env, tmp_path, active):
 
     env.plan({acct.email: "ok"})
     acct.limited_until = 4000000000
+    acct.limited_reason = "set by hand"
     acct.limited_pools = {"gemini": 4000000001}
+    acct.limited_pools_at = {"gemini": time.time()}
     put_usage(acct.slot, reading())
     assert mgr.refresh_usage(reg, acct, active=current)["status"] == "ok"
     assert acct.quarantined  # a cached success is not evidence of recovery

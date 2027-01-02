@@ -30,7 +30,9 @@ class Account:
     added_at: float = 0.0
     limited_until: float = 0.0
     limited_reason: str | None = None
+    limited_at: float = 0.0
     limited_pools: dict[str, float] = field(default_factory=dict)
+    limited_pools_at: dict[str, float] = field(default_factory=dict)
     quarantined: bool = False
     quarantine_reason: str | None = None
 

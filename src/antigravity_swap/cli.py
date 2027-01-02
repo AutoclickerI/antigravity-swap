@@ -348,14 +348,16 @@ def cmd_enable(mgr, args):
 def cmd_limit(mgr, args):
     if args.clear:
         def fn(a):
-            a.limited_until, a.limited_reason = 0.0, None
+            a.limited_until, a.limited_reason, a.limited_at = 0.0, None, 0.0
             a.limited_pools = {}
+            a.limited_pools_at = {}
             a.quarantined, a.quarantine_reason = False, None
         return _set_flag(args, fn, "Account {n} ({label}) is no longer held out.")
     secs = parse_duration(args.duration)
 
     def fn(a):
-        a.limited_until, a.limited_reason = time.time() + secs, "set by hand"
+        now = time.time()
+        a.limited_until, a.limited_reason, a.limited_at = now + secs, "set by hand", now
     return _set_flag(args, fn, "Account {n} ({label}) is held out until " + fmt_when(time.time() + secs) + ".")
 
 

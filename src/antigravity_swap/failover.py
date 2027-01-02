@@ -267,11 +267,15 @@ def _flag(slot: int, limited: tuple[float, str] | None = None, quarantine: str |
         if a is None:
             return
         if limited:
+            now = time.time()
             if pool in ("3p", "gemini"):
                 a.limited_pools = dict(a.limited_pools or {})
                 a.limited_pools[pool] = limited[0]
+                a.limited_pools_at = dict(a.limited_pools_at or {})
+                a.limited_pools_at[pool] = now
             else:
                 a.limited_until, a.limited_reason = limited
+                a.limited_at = now
         if quarantine:
             a.quarantined, a.quarantine_reason = True, quarantine
     with_registry(fn)

@@ -14,6 +14,66 @@ from antigravity_swap.store import Account, Registry, StoreError, capture, load_
 from antigravity_swap.usage import UsageError, binding_used, fetch, from_agy, weekly_pace, weekly_reset
 
 EXHAUSTED = 99.5
+RECONCILE_MAX_USED = 95.0
+RECONCILE_MARGIN_S = 60.0
+
+
+def reconcile_limits(acct: Account, reading: dict | None, *, fresh: bool, now: float | None = None) -> bool:
+    """Prune expired holds and clear stale quota holds contradicted by a newer live reading.
+
+    Manual holds (``limited_reason == "set by hand"`` or any non-quota ``limited_until``)
+    are never auto-cleared before they expire. A hold recorded within ``RECONCILE_MARGIN_S``
+    of the reading is kept so a lagging backend meter cannot wipe a fresh quota hit.
+    Returns True if any limit field on ``acct`` changed.
+    """
+    t = time.time() if now is None else now
+    changed = False
+
+    old_pools = dict(acct.limited_pools or {})
+    old_pools_at = dict(acct.limited_pools_at or {})
+    pools = {k: float(v) for k, v in old_pools.items() if k in ("3p", "gemini") and float(v) > t}
+    pools_at = {k: float(v) for k, v in old_pools_at.items() if k in pools and float(v) > 0}
+    if pools != old_pools or pools_at != old_pools_at:
+        acct.limited_pools = pools
+        acct.limited_pools_at = pools_at
+        changed = True
+
+    if acct.limited_until > 0 and acct.limited_until <= t:
+        acct.limited_until, acct.limited_reason, acct.limited_at = 0.0, None, 0.0
+        changed = True
+
+    if not isinstance(reading, dict) or not reading.get("groups"):
+        return changed
+
+    reading_ts = float(reading.get("ts") or t)
+    for pool in list(pools):
+        set_at = pools_at.get(pool, 0.0)
+        newer = (reading_ts >= set_at + RECONCILE_MARGIN_S) if set_at > 0 else fresh
+        if not newer:
+            continue
+        used = binding_used(reading, pool)
+        if used is not None and used < RECONCILE_MAX_USED:
+            pools.pop(pool, None)
+            pools_at.pop(pool, None)
+            changed = True
+    if changed:
+        acct.limited_pools = pools
+        acct.limited_pools_at = pools_at
+
+    if (
+        acct.limited_until > t
+        and isinstance(acct.limited_reason, str)
+        and acct.limited_reason.lower().startswith("quota")
+    ):
+        set_at = float(acct.limited_at or 0.0)
+        newer = (reading_ts >= set_at + RECONCILE_MARGIN_S) if set_at > 0 else fresh
+        if newer:
+            used = binding_used(reading, "all")
+            if used is not None and used < RECONCILE_MAX_USED:
+                acct.limited_until, acct.limited_reason, acct.limited_at = 0.0, None, 0.0
+                changed = True
+
+    return changed
 
 
 class SwitchError(Exception):
@@ -193,6 +253,7 @@ class Manager:
             max_age = float(self.settings.get("usage.max_age_seconds"))
         age = self.usage_age(acct)
         if not force and age is not None and age < max_age and rec.get("status") == "ok":
+            reconcile_limits(acct, rec.get("reading"), fresh=False)
             return rec
         is_active = active is not None and active.slot == acct.slot
         cred, renewed = self._usage_cred(acct, is_active)
@@ -239,6 +300,10 @@ class Manager:
                 status, err = failure
             else:
                 acct.quarantined, acct.quarantine_reason = False, None
+        if status == "ok" and reading and reading.get("groups"):
+            reconcile_limits(acct, reading, fresh=True)
+        else:
+            reconcile_limits(acct, None, fresh=False)
         # With no login of its own, an older reading may be another account's numbers.
         new = {"status": status, "error": err, "checked_at": time.time(),
                "reading": None if status == "no_login" else reading or rec.get("reading")}
