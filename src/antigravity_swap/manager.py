@@ -11,7 +11,15 @@ from antigravity_swap.credentials import Backend, Credential, CredentialError, F
 from antigravity_swap.fsutil import locked, read_json, write_json
 from antigravity_swap.settings import Settings
 from antigravity_swap.store import Account, Registry, StoreError, capture, load_cred, owns, save_cred, usage_path
-from antigravity_swap.usage import UsageError, binding_used, fetch, from_agy, weekly_pace, weekly_reset
+from antigravity_swap.usage import (
+    UsageError,
+    binding_used,
+    fetch,
+    from_agy,
+    weekly_pace,
+    weekly_remaining,
+    weekly_reset,
+)
 
 EXHAUSTED = 99.5
 RECONCILE_MAX_USED = 95.0
@@ -275,7 +283,11 @@ class Manager:
                     status, err = renew_status
                     break
             try:
-                reading = fetch(cred.access_token or "", (rec.get("reading") or {}).get("project"))
+                prev_reading = rec.get("reading") or {}
+                prev_proj = prev_reading.get("project") if prev_reading.get("tier") else None
+                reading = fetch(cred.access_token or "", prev_proj)
+                if isinstance(reading, dict) and not reading.get("tier") and prev_reading.get("tier"):
+                    reading["tier"] = prev_reading["tier"]
                 status, err = "ok", None
                 break
             except UsageError as e:
@@ -429,12 +441,20 @@ class Manager:
     def used(self, acct: Account, pool: str) -> float | None:
         return binding_used(self.cached(acct).get("reading"), pool)
 
+    def cap_blocks(self, acct: Account, pool: str) -> bool:
+        cap = float(acct.cap_7d_min_remaining_pct or 0.0)
+        if cap <= 0.0:
+            return False
+        rem = weekly_remaining(self.cached(acct).get("reading"), pool)
+        return rem is not None and rem <= cap
+
     def pick(self, reg: Registry, strategy: str, pool: str, current: Account | None = None,
              exclude: set[int] | None = None, threshold: float = 90.0) -> Account | None:
         exclude = set(exclude or ())
         now = time.time()
         order = reg.ordered()
-        pool_ = [a for a in order if a.rotatable(now, pool) and a.slot not in exclude]
+        pool_ = [a for a in order if a.rotatable(now, pool) and a.slot not in exclude
+                 and not self.cap_blocks(a, pool)]
         if current is not None:
             pool_ = [a for a in pool_ if a.slot != current.slot]
         if not pool_:

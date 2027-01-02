@@ -18,6 +18,7 @@ import json
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 from antigravity_swap import __version__
 from antigravity_swap.credentials import parse_rfc3339
@@ -54,20 +55,29 @@ def _call(host: str, path: str, body: dict, token: str) -> dict:
         return json.loads(r.read().decode("utf-8"))
 
 
-def fetch(token: str, project: str | None = None) -> dict:
+def fetch(token: str, project: str | None = None, *, include_tier: bool = False) -> dict:
     """Fetch and normalize one account's quota. Raises UsageError."""
     last: UsageError | None = None
     for host in HOSTS:
         proj = project
+        tier = None
         for attempt in range(2):
             try:
-                if not proj:
-                    proj = _call(host, "/v1internal:loadCodeAssist", {}, token).get("cloudaicompanionProject")
+                if not proj or include_tier:
+                    lca = _call(host, "/v1internal:loadCodeAssist", {}, token)
+                    proj = lca.get("cloudaicompanionProject") or proj
+                    tier = normalize_tier(lca)
                 if not proj:
                     last = UsageError("empty", f"{host}: no project in loadCodeAssist")
                     break
                 resp = _call(host, "/v1internal:retrieveUserQuotaSummary", {"project": proj}, token)
-                return {"ts": time.time(), "project": proj, "host": host, "groups": normalize(resp)}
+                out = {"ts": time.time(), "project": proj, "host": host, "groups": normalize(resp)}
+                if tier:
+                    out["tier"] = tier
+                resets = normalize_banked_resets(resp.get("bankedResets") or resp.get("banked_resets"))
+                if resets:
+                    out["banked_resets"] = resets
+                return out
             except urllib.error.HTTPError as e:
                 if e.code == 401:
                     raise UsageError("auth", "access token rejected (401)") from None
@@ -80,6 +90,29 @@ def fetch(token: str, project: str | None = None) -> dict:
                 last = UsageError("network", f"{host}: {e}")
                 break
     raise last or UsageError("network", "no host answered")
+
+
+def claim_banked_reset(token: str, project: str, reset_id: str, host: str | None = None) -> dict:
+    """Redeem one banked quota reset coupon (single POST, never retried). Raises UsageError."""
+    target = host if host in HOSTS else HOSTS[0]
+    body = {"project": project, "resetId": reset_id, "requestId": str(uuid.uuid4())}
+    try:
+        resp = _call(target, "/v1internal:claimBankedQuotaReset", body, token)
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise UsageError("auth", "access token rejected (401)") from None
+        raise UsageError(f"http-{e.code}", f"HTTP {e.code} from {target}") from None
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+        raise UsageError("network", f"{target}: {e}") from None
+    qs = resp.get("quotaSummary") or resp.get("quota_summary")
+    out: dict = {"raw": resp}
+    if isinstance(qs, dict):
+        reading = {"ts": time.time(), "project": project, "host": target, "groups": normalize(qs)}
+        resets = normalize_banked_resets(qs.get("bankedResets") or qs.get("banked_resets"))
+        if resets:
+            reading["banked_resets"] = resets
+        out["reading"] = reading
+    return out
 
 
 def from_agy(text: str) -> dict:
@@ -96,7 +129,105 @@ def from_agy(text: str) -> dict:
         raise UsageError("empty", "agy usage printed no quota") from None
     if not groups:
         raise UsageError("empty", "agy usage printed no quota")
-    return {"ts": time.time(), "groups": groups}
+    out = {"ts": time.time(), "groups": groups}
+    resets = normalize_banked_resets(data.get("banked_resets") or data.get("bankedResets"))
+    if resets:
+        out["banked_resets"] = resets
+    return out
+
+
+def normalize_tier(lca: dict | None) -> dict | None:
+    """Extract tier id/name and any available G1 AI credits from loadCodeAssist."""
+    if not isinstance(lca, dict):
+        return None
+    tier = lca.get("paidTier") or lca.get("currentTier")
+    if not isinstance(tier, dict):
+        return None
+    credits = []
+    for c in tier.get("availableCredits") or []:
+        if not isinstance(c, dict):
+            continue
+        item = {
+            "credit_type": str(c.get("creditType") or c.get("credit_type") or ""),
+            "minimum_for_usage": c.get("minimumCreditAmountForUsage") or c.get("minimum_credit_amount_for_usage"),
+        }
+        amt = c.get("creditAmount") if "creditAmount" in c else c.get("credit_amount")
+        if amt is not None:
+            item["credit_amount"] = amt
+        credits.append(item)
+    return {
+        "id": str(tier.get("id") or ""),
+        "name": str(tier.get("name") or ""),
+        "credits": credits,
+    }
+
+
+def normalize_banked_resets(raw) -> list[dict]:
+    """Normalize Google's bankedResets / banked_resets entries."""
+    out = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        rid = str(item.get("resetId") or item.get("reset_id") or "")
+        if not rid:
+            continue
+        cnt_raw = item.get("remainingCount") if "remainingCount" in item else item.get("remaining_count")
+        try:
+            cnt = int(cnt_raw) if cnt_raw is not None else 1
+        except (TypeError, ValueError):
+            cnt = 1
+        buckets = item.get("bucketIds") if "bucketIds" in item else item.get("bucket_ids")
+        out.append({
+            "reset_id": rid,
+            "display_label": str(item.get("displayLabel") or item.get("display_label") or ""),
+            "expire_time": str(item.get("expireTime") or item.get("expire_time") or ""),
+            "claimable": bool(item.get("claimable", False)),
+            "ineligible_reason": str(item.get("ineligibleReason") or item.get("ineligible_reason") or ""),
+            "remaining_count": max(0, cnt),
+            "bucket_ids": [str(b) for b in (buckets or []) if b],
+        })
+    return out
+
+
+def banked_reset_summary(reading: dict | None, now: float | None = None) -> dict:
+    """Summarize non-expired banked reset coupons on a reading."""
+    t = time.time() if now is None else now
+    items = []
+    available = 0
+    claimable = 0
+    earliest_ep: float | None = None
+    earliest_iso: str | None = None
+    for item in (reading or {}).get("banked_resets") or []:
+        if not isinstance(item, dict):
+            continue
+        cnt = int(item.get("remaining_count") or 0)
+        if cnt <= 0:
+            continue
+        exp_iso = str(item.get("expire_time") or "")
+        exp_ep = parse_rfc3339(exp_iso) if exp_iso else None
+        if exp_ep is not None and exp_ep <= t:
+            continue
+        items.append(item)
+        available += cnt
+        if item.get("claimable"):
+            claimable += cnt
+        if exp_ep is not None and (earliest_ep is None or exp_ep < earliest_ep):
+            earliest_ep = exp_ep
+            earliest_iso = exp_iso
+    return {
+        "available_count": available,
+        "claimable_count": claimable,
+        "earliest_expiration_epoch": earliest_ep,
+        "earliest_expiration_utc": earliest_iso,
+        "items": items,
+    }
+
+
+def weekly_remaining(reading: dict | None, pool: str) -> float | None:
+    """Lowest remaining weekly percentage across buckets in ``pool``."""
+    vals = [max(0.0, 100.0 - float(w["used"])) for b, w in windows(reading).items()
+            if in_pool(b, pool) and b.endswith("weekly")]
+    return min(vals) if vals else None
 
 
 def normalize(resp: dict) -> list[dict]:

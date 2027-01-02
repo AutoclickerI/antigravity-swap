@@ -23,13 +23,14 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/hrmasss/antigravity-swap"
-Repository = "https://github.com/hrmasss/antigravity-swap"
-Issues = "https://github.com/hrmasss/antigravity-swap/issues"
+Homepage = "https://github.com/AutoclickerI/antigravity-swap"
+Repository = "https://github.com/AutoclickerI/antigravity-swap"
+Issues = "https://github.com/AutoclickerI/antigravity-swap/issues"
 
 [project.scripts]
 aswap = "antigravity_swap.cli:main"
 antigravity-swap = "antigravity_swap.cli:main"
+agy-quota = "antigravity_swap.quota_cli:main"
 
 [build-system]
 requires = ["hatchling>=1.26"]

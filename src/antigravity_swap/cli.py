@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from antigravity_swap import __version__, agy, auto, paths, style, views
+from antigravity_swap import __version__, agy, auto, paths, quota_cli, style, views
 from antigravity_swap.credentials import Credential, CredentialError, FileBackend
 from antigravity_swap.failover import ExecError, run_exec
 from antigravity_swap.supervise import run_interactive
@@ -21,7 +21,7 @@ from antigravity_swap.manager import Manager, SwitchError, with_registry
 from antigravity_swap.settings import KEYS, PICK_STRATEGIES, POOLS, STRATEGIES, Settings
 from antigravity_swap.settings import strategy as strategy_name
 from antigravity_swap.store import Registry, StoreError, capture, load_cred, save_cred
-from antigravity_swap.usage import WINDOW_ORDER, windows
+from antigravity_swap.usage import WINDOW_ORDER, banked_reset_summary, windows
 
 SCHEMA = 1
 
@@ -109,6 +109,13 @@ def account_row(mgr: Manager, a, active, now) -> dict:
     if a.quarantined:
         row["quarantined"] = True
         row["quarantineReason"] = a.quarantine_reason
+    if float(a.cap_7d_min_remaining_pct or 0.0) > 0:
+        row["cap7dMinRemainingPct"] = float(a.cap_7d_min_remaining_pct)
+    if isinstance(reading, dict) and reading.get("tier"):
+        row["tier"] = reading["tier"]
+    resets = banked_reset_summary(reading, now)
+    if resets["available_count"] > 0:
+        row["bankedResets"] = resets
     return row
 
 
@@ -361,6 +368,28 @@ def cmd_limit(mgr, args):
     return _set_flag(args, fn, "Account {n} ({label}) is held out until " + fmt_when(time.time() + secs) + ".")
 
 
+def cmd_cap(mgr, args):
+    if not args.target:
+        reg = Registry.load()
+        for a in reg.ordered():
+            cap = float(a.cap_7d_min_remaining_pct or 0.0)
+            print(f"  {a.slot}  {a.label}: {f'{cap:g}% 7d reserve' if cap > 0 else 'off (0%)'}")
+        return 0
+    if args.pct is None:
+        raise StoreError("specify a percentage (0-100), e.g. aswap cap 1 20 (0 disables)")
+    pct = float(args.pct)
+    if not (0.0 <= pct <= 100.0):
+        raise StoreError("cap percentage must be between 0 and 100")
+
+    def fn(a):
+        a.cap_7d_min_remaining_pct = pct
+    return _set_flag(args, fn, f"Account {{n}} ({{label}}) 7d reserve cap set to {pct:g}%.")
+
+
+def cmd_quota(mgr, args):
+    return quota_cli.run_quota(mgr, args)
+
+
 def cmd_alias(mgr, args):
     if not args.target:
         reg = Registry.load()
@@ -538,16 +567,19 @@ def cmd_watch(mgr, args):
 
 def cmd_upgrade(mgr, args):
     exe = sys.executable.replace("\\", "/").lower()
+    local_repo = Path.home() / "antigravity-swap"
     if getattr(sys, "frozen", False):
         if os.name == "nt":
             print("Standalone binary: download the latest aswap-windows-x86_64.exe from "
-                  "https://github.com/hrmasss/antigravity-swap/releases/latest")
+                  "https://github.com/AutoclickerI/antigravity-swap/releases/latest")
             return 0
-        cmd = ["sh", "-c", "curl -fsSL https://raw.githubusercontent.com/hrmasss/antigravity-swap/main/install.sh "
+        cmd = ["sh", "-c", "curl -fsSL https://raw.githubusercontent.com/AutoclickerI/antigravity-swap/main/install.sh "
                "| ASWAP_INSTALL_DIR=" + str(Path(sys.executable).parent) + " sh"]
     elif "/uv/tools/" in exe:
-        # upgrade, not install: keeps the source aswap was installed from (a git fork stays a fork)
-        cmd = ["uv", "tool", "upgrade", "--reinstall", "antigravity-swap"]
+        if (local_repo / ".git").is_dir():
+            cmd = ["uv", "tool", "install", "--force", str(local_repo)]
+        else:
+            cmd = ["uv", "tool", "install", "--force", "git+https://github.com/AutoclickerI/antigravity-swap.git"]
     elif "/pipx/" in exe:
         cmd = ["pipx", "upgrade", "antigravity-swap"]
     else:
@@ -649,6 +681,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("duration", nargs="?", default="5h", help="e.g. 90m, 5h, 1h30m (default 5h)")
     s.add_argument("--clear", action="store_true", help="clear the hold and any quarantine")
 
+    s = sub.add_parser("cap", help="set or list per-account 7d reserve caps (0-100%%)")
+    s.add_argument("target", nargs="?")
+    s.add_argument("pct", nargs="?", type=float, help="minimum 7d remaining percent to keep reserved (0 disables)")
+
+    s = sub.add_parser("quota", help="codex-quota-style dashboard, caps, and banked reset ticket redeemer")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--compact", action="store_true")
+    s.add_argument("--cached", action="store_true")
+    s.add_argument("--no-prompt", action="store_true")
+    s.add_argument("--read-only", action="store_true")
+
     s = sub.add_parser("alias", help="name an account, or list names")
     s.add_argument("target", nargs="?")
     s.add_argument("name", nargs="?")
@@ -688,7 +731,8 @@ def build_parser() -> argparse.ArgumentParser:
 COMMANDS = {
     "add": cmd_add, "list": cmd_list, "ls": cmd_list, "status": cmd_status, "switch": cmd_switch,
     "auto": cmd_auto, "watch": cmd_watch, "refresh": cmd_refresh, "disable": cmd_disable,
-    "enable": cmd_enable, "limit": cmd_limit, "alias": cmd_alias, "remove": cmd_remove,
+    "enable": cmd_enable, "limit": cmd_limit, "cap": cmd_cap, "quota": cmd_quota, "alias": cmd_alias,
+    "remove": cmd_remove,
     "config": cmd_config, "export": cmd_export, "import": cmd_import, "map": cmd_map,
     "unmap": cmd_unmap, "purge": cmd_purge, "rm": cmd_remove, "upgrade": cmd_upgrade,
     "update": cmd_upgrade,

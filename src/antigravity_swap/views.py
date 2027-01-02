@@ -11,7 +11,7 @@ from antigravity_swap.credentials import CredentialError, FileBackend
 from antigravity_swap.manager import Manager, default_account_at
 from antigravity_swap.processes import Instance, list_instances
 from antigravity_swap.store import Account, Registry
-from antigravity_swap.usage import WINDOW_ORDER, windows
+from antigravity_swap.usage import WINDOW_ORDER, banked_reset_summary, windows
 
 LABELS = {
     "gemini-5h": "Gemini 5h",
@@ -73,6 +73,15 @@ def _header_bits(mgr: Manager, a: Account, is_active: bool, now: float) -> list[
     for pname, until in sorted(a.active_pool_limits(now).items()):
         bits.append(style.warn(f"({pname} limited until {fmt_reset(until, now)}, in {fmt_in(until - now)})"))
     rec = mgr.cached(a)
+    reading = rec.get("reading") or {}
+    tier_name = str((reading.get("tier") or {}).get("name") or "")
+    if tier_name:
+        bits.append(style.dim(f"· {tier_name}"))
+    if float(a.cap_7d_min_remaining_pct or 0.0) > 0:
+        bits.append(style.dim(f"(7d cap {a.cap_7d_min_remaining_pct:g}%)"))
+    resets_info = banked_reset_summary(reading, now)
+    if resets_info["available_count"] > 0:
+        bits.append(style.active(f"({resets_info['available_count']} reset ticket(s))"))
     status = rec.get("status")
     age = mgr.usage_age(a)
     stale = age is not None and age > float(mgr.settings.get("usage.max_age_seconds"))
